@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { uid } from "./domain/ids";
 import type { Match, SchoolClass, Sport, Student, StudentStatus, Tournament, TournamentMode, TournamentStore } from "./domain/types";
-import { exportStore, importStore, loadStore, saveStore } from "./storage";
+import { STORAGE_KEY, downloadRaw, recoverStore, exportStore, importStore, loadStore, saveStore } from "./storage";
 import { installIntegrationBridge } from "./integration";
 import { createClassFromRoster, fetchInteropDocument, parseRosterEnvelope } from "./integration/epsInterop";
 import { discoverLanHosts, fetchLanState, flushQueuedLanActions, hasNativeLanHost, publishLanState, queueLanAction, readLanActions, sendLanAction, startLanHost, stopLanHost, type LanAction, type LanInfo, type LanPeer, type LanRole } from "./lan";
@@ -17,7 +17,53 @@ const sampleNames = ["Camille", "Noah", "Jules", "Inès", "Lina", "Hugo", "Zoé"
 const newStudent = (name: string): Student => ({ id: uid("student"), name, level: 3, status: "present", points: 0, matches: 0, wins: 0, losses: 0, refereed: 0 });
 
 function App() {
-  const [store, setStore] = useState<TournamentStore>(() => loadStore());
+  const [initial] = useState(() => {
+    try { return { store: loadStore() }; }
+    catch {
+      try { return { raw: localStorage.getItem(STORAGE_KEY) }; }
+      catch { return { raw: null }; }
+    }
+  });
+  if (!initial.store) return <Recovery original={initial.raw} />;
+  return <TournamentApp initial={initial.store} />;
+}
+
+function confirmRestore(next: TournamentStore) {
+  return window.confirm(`Remplacer les données locales par cette sauvegarde (${next.classes.length} classes, ${next.tournaments.length} tournois, ${next.tournaments.reduce((n,t) => n + t.matches.length, 0)} matchs) ?`);
+}
+
+function Recovery({ original }: { original: string | null }) {
+  const [error, setError] = useState("");
+  async function recover(file: File) {
+    if (original === null) return;
+    try {
+      const next = await importStore(file);
+      if (!confirmRestore(next)) return;
+      recoverStore(original, next);
+      window.location.reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Récupération impossible.");
+    }
+  }
+  return <main className="app-shell"><section className="panel">
+    <h1>Stockage local illisible</h1>
+    <p>Les écritures automatiques sont suspendues. Vérifiez le stockage puis rechargez la page.</p>
+    {original !== null && <>
+      <p>Conservez le fichier brut en lieu sûr. Une copie locale sera aussi conservée avant le remplacement.</p>
+      <button onClick={() => downloadRaw(original)}>Télécharger le fichier brut</button>
+      <label>Restaurer une sauvegarde<input type="file" accept=".json,application/json" onChange={event => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = "";
+        if (file) void recover(file);
+      }} /></label>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </section></main>;
+}
+
+function TournamentApp({ initial }: { initial: TournamentStore }) {
+  const [store, setStore] = useState(initial);
+  const persisted = useRef(initial);
   const [screen, setScreen] = useState<"home" | "settings" | "class" | "tournament">("home");
   const [classView, setClassView] = useState<"usage" | "setup">("usage");
   const [classId, setClassId] = useState<string>();
@@ -39,7 +85,11 @@ function App() {
   const integrationNotifyRef = useRef<((snapshot: TournamentStore) => void) | undefined>(undefined);
   storeRef.current = store;
 
-  useEffect(() => { saveStore(store); }, [store]);
+  useEffect(() => {
+    if (store === persisted.current) return;
+    try { saveStore(store); persisted.current = store; }
+    catch { window.alert("Modifications non enregistrées. Vérifiez le stockage et rechargez avant de continuer."); }
+  }, [store]);
   useEffect(() => { void publishIndividualStore(store); }, [store]);
   useEffect(() => startIndividualRosterRelay(
     (payload, sourceApp) => {
@@ -88,7 +138,15 @@ function App() {
   const activeClass = store.classes.find((item) => item.id === classId);
   const activeTournament = store.tournaments.find((item) => item.id === tournamentId);
 
-  const updateClass = (updated: SchoolClass) => setStore((current) => ({ ...current, classes: current.classes.map((item) => item.id === updated.id ? updated : item) }));
+  const updateClass = (updated: SchoolClass) => {
+    const ids = new Set(updated.students.map(s => s.id));
+    if (store.tournaments.some(t => t.classId === updated.id && t.matches.some(m =>
+      !ids.has(m.playerAId) || !ids.has(m.playerBId) || (m.refereeId !== undefined && !ids.has(m.refereeId))))) {
+      window.alert("Ce participant figure dans l’historique des matchs. Conservez sa fiche et modifiez sa présence.");
+      return;
+    }
+    setStore((current) => ({ ...current, classes: current.classes.map((item) => item.id === updated.id ? updated : item) }));
+  };
   const updateTournament = (updated: Tournament) => setStore((current) => ({ ...current, tournaments: current.tournaments.map((item) => item.id === updated.id ? updated : item) }));
 
   const notify = (text: string) => { setMessage(text); window.setTimeout(() => setMessage(""), 2600); };
@@ -138,7 +196,7 @@ function App() {
     } catch (error) { notify(error instanceof Error ? error.message : "Import EPS impossible"); }
   };
 
-  if (screen === "settings") return <SettingsScreen classes={store.classes} tournaments={store.tournaments} newClassName={newClassName} setNewClassName={setNewClassName} createClass={createClass} seedDemo={seedDemo} onBack={() => setScreen("home")} onOpenClass={(id) => openClass(id, "setup")} onExport={() => exportStore(store)} onImport={async (file) => { try { setStore(await importStore(file)); notify("Sauvegarde importée"); } catch (error) { notify(error instanceof Error ? error.message : "Import impossible"); } }} interopUrl={interopUrl} onInteropUrlChange={setInteropUrl} onImportInterop={() => void importInteropUrl()} message={message} role={lanRole} info={lanInfo} peers={lanPeers} joinUrl={joinUrl} error={lanError} nativeAvailable={hasNativeLanHost()} onDiscover={async () => { try { const peers = await discoverLanHosts(); setLanPeers(peers); if (!peers.length) setLanError("Aucune tablette maître trouvée sur ce Wi‑Fi"); else setLanError(""); } catch (error) { setLanError(error instanceof Error ? error.message : "Découverte locale indisponible"); } }} onStart={async () => { try { const info = await startLanHost(); setLanInfo(info); setLanRole("master"); setLanError(""); notify("Tablette maître active sur le réseau local"); } catch (error) { setLanError(error instanceof Error ? error.message : "Impossible de démarrer le réseau local"); } }} onStop={async () => { await stopLanHost(); setLanInfo(undefined); setLanRole("standalone"); notify("Mode local arrêté"); }} onJoin={async () => { try { const snapshot = await fetchLanState(joinUrl.trim()); setStore(snapshot); setLanRole("client"); setLanError(""); notify("Tablette connectée à la séance"); } catch (error) { setLanError(error instanceof Error ? error.message : "Connexion locale impossible"); } }} onJoinUrlChange={setJoinUrl} />;
+  if (screen === "settings") return <SettingsScreen classes={store.classes} tournaments={store.tournaments} newClassName={newClassName} setNewClassName={setNewClassName} createClass={createClass} seedDemo={seedDemo} onBack={() => setScreen("home")} onOpenClass={(id) => openClass(id, "setup")} onExport={() => exportStore(store)} onImport={async (file) => { try { const next = await importStore(file); if (!confirmRestore(next)) return; saveStore(next); persisted.current = next; setStore(next); notify("Sauvegarde importée"); } catch (error) { notify(error instanceof Error ? error.message : "Import impossible"); } }} interopUrl={interopUrl} onInteropUrlChange={setInteropUrl} onImportInterop={() => void importInteropUrl()} message={message} role={lanRole} info={lanInfo} peers={lanPeers} joinUrl={joinUrl} error={lanError} nativeAvailable={hasNativeLanHost()} onDiscover={async () => { try { const peers = await discoverLanHosts(); setLanPeers(peers); if (!peers.length) setLanError("Aucune tablette maître trouvée sur ce Wi‑Fi"); else setLanError(""); } catch (error) { setLanError(error instanceof Error ? error.message : "Découverte locale indisponible"); } }} onStart={async () => { try { const info = await startLanHost(); setLanInfo(info); setLanRole("master"); setLanError(""); notify("Tablette maître active sur le réseau local"); } catch (error) { setLanError(error instanceof Error ? error.message : "Impossible de démarrer le réseau local"); } }} onStop={async () => { await stopLanHost(); setLanInfo(undefined); setLanRole("standalone"); notify("Mode local arrêté"); }} onJoin={async () => { try { const snapshot = await fetchLanState(joinUrl.trim()); setStore(snapshot); setLanRole("client"); setLanError(""); notify("Tablette connectée à la séance"); } catch (error) { setLanError(error instanceof Error ? error.message : "Connexion locale impossible"); } }} onJoinUrlChange={setJoinUrl} />;
   if (screen === "class" && activeClass) return <ClassScreen classItem={activeClass} tournaments={store.tournaments.filter((item) => item.classId === activeClass.id)} view={classView} studentText={studentText} setStudentText={setStudentText} addStudents={addStudents} updateClass={updateClass} onBack={() => setScreen(classView === "setup" ? "settings" : "home")} onOpenSetup={() => openClass(activeClass.id, "setup")} onOpenUsage={() => openClass(activeClass.id, "usage")} onSettings={openSettings} onOpenTournament={openTournament} mode={mode} setMode={setMode} sport={sport} setSport={setSport} tournamentName={tournamentName} setTournamentName={setTournamentName} createTournament={createTournament} />;
   if (screen === "tournament" && activeClass && activeTournament) return <TournamentScreen classItem={activeClass} tournament={activeTournament} allTournaments={store.tournaments.filter((item) => item.classId === activeClass.id)} updateClass={updateClass} updateTournament={updateTournament} onBack={() => setScreen("class")} onSettings={openSettings} notify={notify} lanRole={lanRole} joinUrl={joinUrl} />;
 

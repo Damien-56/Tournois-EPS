@@ -1,0 +1,25 @@
+{
+  "sources": [
+    {
+      "name": "journal.ts",
+      "sha256": "1ac1237de6eb7dbb0aa05720969515dc04af9c2a4e55493ac8d99160a2d6f9d5"
+    },
+    {
+      "name": "table-tennis.ts",
+      "sha256": "626cc75891b14ef17184b0548990dc68f8e40312fb844e567423a60543175339"
+    },
+    {
+      "name": "types.ts",
+      "sha256": "893f9877aa9d7a551f357ba1e94bbfdde5ae69fd4828af67a7019eeb501320f2"
+    },
+    {
+      "name": "validate.ts",
+      "sha256": "b9d77eba0ce1c3ee428ac69d5b10c33c770aad0823b8f8bb129ebcfc01dcf4af"
+    }
+  ],
+  "bundle": {
+    "name": "journal-tennis-v1.mjs",
+    "sha256": "e2f0cdf6072948c88f8f8fb7bae1e2bced3553f9dd650e4aa6afa82fdd96a287"
+  },
+  "purpose": "reference browser generated from central code; no data or credentials"
+}

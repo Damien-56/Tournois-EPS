@@ -1,0 +1,2 @@
+export {createExchangePackage, serializeExchangePackage, parseExchangePackage, encryptExchangePackage, decryptExchangePackage, EPS_PACKAGE_SCHEMA, EPS_PACKAGE_VERSION} from './declarations-journal/transports.js';
+export type {ExchangePackage, EncryptedExchangePackage, ExchangeParseResult} from './declarations-journal/transports.js';

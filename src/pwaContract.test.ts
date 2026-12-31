@@ -30,7 +30,15 @@ describe("PWA standalone contract", () => {
     const pwa = read("src/pwa.ts");
     const index = read("index.html");
     expect(serviceWorker).toContain('const CACHE_PREFIX = "tournois-eps-pwa-"');
-    expect(serviceWorker).toContain('const CACHE_NAME = "tournois-eps-pwa-v3-20261031"');
+    expect(serviceWorker).toContain('const BUILD = "__BUILD__"');
+    expect(serviceWorker).toContain('const CACHE_NAME = CACHE_PREFIX + BUILD');
+    expect(serviceWorker).toContain('const ASSETS = /* generated */ []');
+    const precache = read("scripts/precache.mjs");
+    expect(precache).toContain('createHash("sha256")');
+    expect(precache).toContain('readFileSync("dist/" + file)');
+    expect(precache).toContain('readdirSync("dist/assets"');
+    expect(precache).toContain('writeFileSync("dist/sw.js"');
+    expect(JSON.parse(read("package.json")).scripts.build).toContain("node scripts/precache.mjs");
     expect(serviceWorker).toContain('event.data?.type === "SKIP_WAITING"');
     expect(serviceWorker).toContain('key.startsWith(CACHE_PREFIX)');
     expect(pwa).toContain("updatefound");

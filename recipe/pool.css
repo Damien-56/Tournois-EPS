@@ -1,0 +1,8 @@
+#eps-poules{position:relative;z-index:10;background:#f0f8fa;color:#143846;padding:12px;margin:0 auto;max-width:68rem;border:2px solid #127482;font:normal 16px/1.45 system-ui;max-height:72vh;overflow:auto}
+#eps-poules summary{font-weight:700;cursor:pointer}
+#eps-poules button,#eps-poules input,#eps-poules select{display:inline-block;width:auto;max-width:100%;height:auto;padding:7px;margin:4px;border:1px solid #387487;border-radius:6px;background:white;color:#123746}
+#eps-poules button{background:#115966;color:white;cursor:pointer}
+#eps-poules input[type=number]{width:5em}
+#eps-poules [data-match]{border-top:1px solid #aacbd3}
+#p7-status{font-weight:bold}
+

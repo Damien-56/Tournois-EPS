@@ -26,9 +26,15 @@ describe("eps.theme 1.0.0 local contract", () => {
 
   it("ships all runtime theme files through the PWA shell", () => {
     const serviceWorker = read("public/sw.js");
-    expect(serviceWorker).toContain("tournois-eps-pwa-v3");
-    expect(serviceWorker).toContain("./theme/eps-theme-boot.js");
-    expect(serviceWorker).toContain("./theme/eps-theme.css");
-    expect(serviceWorker).toContain("./theme/tokens.json");
+    expect(serviceWorker).toContain('const CACHE_PREFIX = "tournois-eps-pwa-"');
+    expect(serviceWorker).toContain('const CACHE_NAME = CACHE_PREFIX + BUILD');
+    expect(serviceWorker).toContain("const ASSETS = /* generated */ []");
+    const precache = read("scripts/precache.mjs");
+    for (const file of ["theme/eps-theme-boot.js", "theme/eps-theme.css", "theme/tokens.json", "theme/eps-theme-controls.js"]) {
+      expect(precache).toContain(JSON.stringify(file));
+      expect(read("public/" + file).length).toBeGreaterThan(0);
+    }
+    expect(precache).toContain('writeFileSync("dist/sw.js"');
+    expect(JSON.parse(read("package.json")).scripts.build).toContain("node scripts/precache.mjs");
   });
 });

@@ -20,6 +20,8 @@ export interface Student {
 }
 
 export interface SchoolClass {
+  manualTables?: import("../integration/FileMeeting").Sheet;
+  manualTablesArchive?: import("../integration/FileMeeting").Sheet[];
   id: string;
   externalId?: string;
   sourceApp?: string;
@@ -43,7 +45,13 @@ export interface Match {
   court?: number;
 }
 
+export type SessionAttendance = { studentId: string; status: StudentStatus; changedAt: string };
+
 export interface Tournament {
+  sessionAttendance?: SessionAttendance[];
+  deletedMatches?: {match:Match;deletedAt:string}[];
+  manualATP?: import("../integration/meeting-file").LogEntry[];
+  poolFile?: { log: import("../integration/pool-file").PoolEvent[]; links: Record<string,string> };
   id: string;
   classId: string;
   name: string;
@@ -61,6 +69,8 @@ export interface Tournament {
 }
 
 export interface TournamentStore {
+  epsScopedRosterJournalV1?: unknown;
+  epsRelayInboxV2?: string;
   version: 1;
   classes: SchoolClass[];
   tournaments: Tournament[];

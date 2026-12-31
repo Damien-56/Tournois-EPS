@@ -1,3 +1,4 @@
+import {assertTiMatchShape} from "./ti-outbound-guard.mjs";
 import type { Match, SchoolClass, Student, Tournament, TournamentStore } from "../domain/types";
 import {
   createAttendanceEnvelope,
@@ -9,107 +10,16 @@ import {
   type StudentClassRosterPayload,
 } from "./epsInterop";
 import { isValidMatchResult } from "../domain/matches";
+import {poolResults} from './pool-file.js';
+import { recalculateClassStats,getClassPerformance } from "../domain/stats";
 
-const APP_ID = "tournois-sport-individuel";
-const DEFAULT_RELAY_URL = "http://127.0.0.1:8766";
-const RELAY_URL_KEY = "eps-relay-url";
-const OUTBOX_KEY = "tournois-sport-individuel-relay-outbox-v1";
-const SENT_KEY = "tournois-sport-individuel-relay-sent-v1";
-const ATTENDANCE_KEY = "tournois-sport-individuel-relay-attendance-v1";
-const ROSTER_CURSOR_KEY = "tournois-sport-individuel-relay-roster-cursor-v1";
-const ROSTER_SNAPSHOT_KEY = "tournois-sport-individuel-relay-roster-snapshot-v1";
-const ROSTER_TOMBSTONES_KEY = "tournois-sport-individuel-relay-roster-tombstones-v1";
-const ATTENDANCE_INBOX_KEY = "tournois-sport-individuel-relay-attendance-inbox-v1";
+import { readJson, writeJson } from "../ManualEPS";
+const ROSTER_SNAPSHOT_KEY = "tournois-sport-individuel-relay-roster-snapshot-v2";
+const ROSTER_TOMBSTONES_KEY = "tournois-sport-individuel-relay-roster-tombstones-v2";
+const ATTENDANCE_INBOX_KEY = "tournois-sport-individuel-relay-attendance-inbox-v2";
 
-type RelayEnvelope = EpsInteropEnvelope;
-type QueuedEnvelope = { envelope: RelayEnvelope; queuedAt: string };
-type SentEntry = { revision: number; fingerprint: string };
-type AttendanceState = { status: Student["status"]; revision: number; changedAt: string };
-
-function storage(): Storage | null {
-  try { return typeof window === "undefined" ? null : window.localStorage; } catch { return null; }
-}
-
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = storage()?.getItem(key);
-    return raw ? JSON.parse(raw) as T : fallback;
-  } catch { return fallback; }
-}
-
-function writeJson(key: string, value: unknown): void { storage()?.setItem(key, JSON.stringify(value)); }
-function relayUrl(): string { return storage()?.getItem(RELAY_URL_KEY) ?? DEFAULT_RELAY_URL; }
-function fingerprint(value: unknown): string { return JSON.stringify(value); }
-function entityKey(envelope: RelayEnvelope): string { return `${envelope.resource}:${envelope.entityId}`; }
-
-function nextRevision(envelope: RelayEnvelope): RelayEnvelope | null {
-  const sent = readJson<Record<string, SentEntry>>(SENT_KEY, {});
-  const previous = sent[entityKey(envelope)];
-  const currentFingerprint = fingerprint(envelope.payload);
-  if (previous?.fingerprint === currentFingerprint) return null;
-  return { ...envelope, revision: previous ? previous.revision + 1 : 1 };
-}
-
-function markSent(envelope: RelayEnvelope): void {
-  const sent = readJson<Record<string, SentEntry>>(SENT_KEY, {});
-  sent[entityKey(envelope)] = { revision: envelope.revision, fingerprint: fingerprint(envelope.payload) };
-  writeJson(SENT_KEY, sent);
-}
-
-function enqueue(envelope: RelayEnvelope): void {
-  const queue = readJson<QueuedEnvelope[]>(OUTBOX_KEY, []);
-  if (!queue.some((entry) => entry.envelope.eventId === envelope.eventId && entry.envelope.revision === envelope.revision)) {
-    queue.push({ envelope, queuedAt: new Date().toISOString() });
-    writeJson(OUTBOX_KEY, queue);
-  }
-}
-
-async function request(path: string, init: RequestInit): Promise<void> {
-  const response = await fetch(`${relayUrl()}${path}`, {
-    ...init,
-    headers: { "content-type": "application/json", ...(init.headers ?? {}) },
-  });
-  if (!response.ok) throw new Error(`Relais EPS HTTP ${response.status}`);
-}
-
-async function register(): Promise<void> {
-  await request("/register", {
-    method: "POST",
-    body: JSON.stringify({
-      appId: APP_ID,
-      version: "0.1.0",
-      capabilities: ["student-class-roster", "individual-tournament", "individual-result", "attendance"],
-      registeredAt: new Date().toISOString(),
-    }),
-  });
-}
-
-async function publish(envelope: RelayEnvelope): Promise<void> {
-  const next = nextRevision(envelope);
-  if (!next) return;
-  try {
-    await register();
-    await request("/events", { method: "POST", body: JSON.stringify(next) });
-    markSent(next);
-  } catch { enqueue(next); }
-}
-
-async function flushOutbox(): Promise<void> {
-  const queue = readJson<QueuedEnvelope[]>(OUTBOX_KEY, []);
-  if (!queue.length) return;
-  await register();
-  const remaining: QueuedEnvelope[] = [];
-  for (const entry of queue) {
-    try {
-      await request("/events", { method: "POST", body: JSON.stringify(entry.envelope) });
-      markSent(entry.envelope);
-    } catch { remaining.push(entry); }
-  }
-  writeJson(OUTBOX_KEY, remaining);
-}
-
-function studentPayload(student: Student, classId: string): Record<string, unknown> {
-  return { studentId: student.id, name: student.name, classId, status: student.status };
+function studentPayload(student: Student, classId: string, status?: Student["status"]): Record<string, unknown> {
+  return { studentId: student.id, name: student.name, classId, ...(status===undefined?{}:{status}) };
 }
 
 function splitStudentName(name: string): { firstName: string; lastName: string } {
@@ -127,13 +37,19 @@ function studentClassRosterPayload(store: TournamentStore): StudentClassRosterPa
     name: schoolClass.name,
     active: schoolClass.active !== false,
   }));
-  const students = store.classes.flatMap((schoolClass): RosterStudent[] => schoolClass.students.map((student) => ({
+  const memberships = store.classes.flatMap((schoolClass): RosterStudent[] => schoolClass.students.map((student) => ({
     studentId: student.id,
     ...splitStudentName(student.name),
     classId: schoolClass.id,
-    status: student.status,
     active: student.active !== false && schoolClass.active !== false,
   })));
+  const members = new Map<string, RosterStudent>();
+  for (const membership of memberships) {
+    const prior = members.get(membership.studentId);
+    if (prior?.active && membership.active) throw Error("Deux classes actives pour une même identité EPS.");
+    if (!prior || membership.active) members.set(membership.studentId, membership);
+  }
+  const students = [...members.values()];
   const currentClassIds = new Set(classes.map((item) => item.classId));
   const currentStudentIds = new Set(students.map((item) => item.studentId));
   const deletedAt = new Date().toISOString();
@@ -158,7 +74,11 @@ function studentClassRosterEnvelope(store: TournamentStore): EpsInteropEnvelope<
 function tournamentPayload(store: TournamentStore, tournament: Tournament): Record<string, unknown> | null {
   const schoolClass = store.classes.find((item) => item.id === tournament.classId);
   if (!schoolClass || !schoolClass.students.length) return null;
-  const players = schoolClass.students.map((student) => studentPayload(student, schoolClass.id));
+  const members=new Set([...(tournament.sessionAttendance??[]).map(a=>a.studentId),...tournament.matches.flatMap(m=>[m.playerAId,m.playerBId,...(m.refereeId?[m.refereeId]:[])])]);
+  const sessionStudents=schoolClass.students.filter(s=>members.has(s.id));
+  const players = sessionStudents.map((student) => studentPayload(student, schoolClass.id,tournament.sessionAttendance?.find(a=>a.studentId===student.id)?.status));
+  const sharedRanks=new Map<string,number>();
+  if(tournament.poolFile){const pool=tournament.poolFile,reverse=new Map(Object.entries(pool.links).map(([remote,local])=>[local,remote]));const results=poolResults(pool.log,tournament.matches.map(m=>({id:m.id,a:reverse.get(m.playerAId),b:reverse.get(m.playerBId),x:m.scoreA,y:m.scoreB})));for(const row of Object.values(results))sharedRanks.set(pool.links[row.studentId],row.rank);}
   return {
     eventId: tournament.id,
     activityId: tournament.sport ?? "sport-individuel",
@@ -172,104 +92,36 @@ function tournamentPayload(store: TournamentStore, tournament: Tournament): Reco
     matches: tournament.matches.map((match) => isValidMatchResult(match)
       ? match
       : { ...match, scoreA: undefined, scoreB: undefined }),
-    standings: schoolClass.students.map((student) => ({
+    standings: getClassPerformance(recalculateClassStats({...schoolClass,students:sessionStudents},[tournament])).map((student) => ({
       studentId: student.id,
       name: student.name,
       points: student.points,
       matches: student.matches,
       wins: student.wins,
       losses: student.losses,
-      rank: 0,
+      rank: sharedRanks.get(student.id)??student.rank,
     })),
   };
 }
 
-function attendanceState(classId: string, student: Student, sessionId: string): { revision: number; changedAt: string } {
-  const key = `${classId}:${student.id}:${sessionId}`;
-  const states = readJson<Record<string, AttendanceState>>(ATTENDANCE_KEY, {});
-  const previous = states[key];
-  if (previous?.status === student.status) return previous;
-  const next = { status: student.status, revision: (previous?.revision ?? 0) + 1, changedAt: new Date().toISOString() };
-  states[key] = next;
-  writeJson(ATTENDANCE_KEY, states);
-  return next;
-}
-
-export async function publishIndividualStore(store: TournamentStore): Promise<void> {
-  await flushOutbox().catch(() => undefined);
-  if (store.classes.length) await publish(studentClassRosterEnvelope(store));
-  for (const tournament of store.tournaments) {
-    const payload = tournamentPayload(store, tournament);
-    if (!payload) continue;
-    await publish(createIndividualTournamentEnvelope({
-      eventId: tournament.id,
-      entityId: tournament.id,
-      payload: payload as never,
-    }));
-
-    const schoolClass = store.classes.find((item) => item.id === tournament.classId);
-    if (!schoolClass) continue;
-    for (const match of tournament.matches) {
-      if (!isValidMatchResult(match)) continue;
-      for (const [studentId, score] of [[match.playerAId, match.scoreA], [match.playerBId, match.scoreB]] as const) {
-        const student = schoolClass.students.find((item) => item.id === studentId);
-        if (!student || !Number.isFinite(score)) continue;
-        await publish(createIndividualResultEnvelope({
-          eventId: tournament.id,
-          entityId: `${match.id}:${student.id}`,
-          payload: {
-            resultId: `${match.id}:${student.id}`,
-            eventId: tournament.id,
-            studentId: student.id,
-            studentName: student.name,
-            classId: schoolClass.id,
-            score,
-            matchId: match.id,
-            playedAt: match.playedAt,
-            opponentStudentId: student.id === match.playerAId ? match.playerBId : match.playerAId,
-          },
-        }));
-      }
-    }
-    for (const student of schoolClass.students) {
-      const attendance = attendanceState(schoolClass.id, student, tournament.id);
-      await publish(createAttendanceEnvelope({
-        eventId: `${tournament.id}:attendance:${student.id}`,
-        entityId: `attendance:${tournament.id}:${schoolClass.id}:${student.id}`,
-        revision: attendance.revision,
-        payload: {
-          studentId: student.id,
-          classId: schoolClass.id,
-          sessionId: tournament.id,
-          status: student.status,
-          changedAt: attendance.changedAt,
-        },
-      }));
-    }
-  }
-}
-
-function rosterCursor(): number {
-  const value = Number(storage()?.getItem(ROSTER_CURSOR_KEY) ?? "0");
-  return Number.isFinite(value) && value >= 0 ? value : 0;
-}
-
-async function relayJson(path: string): Promise<{ records?: Array<{ sequence: number; envelope?: RelayEnvelope }>; nextCursor?: number }> {
-  const response = await fetch(`${relayUrl()}${path}`, { headers: { "content-type": "application/json" } });
-  if (!response.ok) throw new Error(`Relais EPS HTTP ${response.status}`);
-  return response.json() as Promise<{ records?: Array<{ sequence: number; envelope?: RelayEnvelope }>; nextCursor?: number }>;
-}
-
-export function mergeStudentClassRoster(store: TournamentStore, payload: StudentClassRosterPayload, sourceApp: string): TournamentStore {
+export function mergeStudentClassRoster(store: TournamentStore, payload: StudentClassRosterPayload, sourceApp: string, createdAt = new Date().toISOString()): TournamentStore {
+  if (!sourceApp || sourceApp.includes(":")) throw Error("Source EPS non reconnue.");
+  if (new Set(payload.classes.map(c=>c.classId)).size!==payload.classes.length ||
+      new Set(payload.students.map(s=>s.studentId)).size!==payload.students.length)
+    throw Error("Identités en double dans les effectifs.");
   const classes = store.classes.map((schoolClass) => ({ ...schoolClass, students: schoolClass.students.map((student) => ({ ...student })) }));
-  const source = sourceApp || "unknown-source";
+  const source = sourceApp;
   const classByExternalId = new Map<string, SchoolClass>();
+  const tupleId=(kind:string,...parts:string[])=>`interop-v2-${kind}/${encodeURIComponent(JSON.stringify(parts))}`;
   for (const item of classes) {
-    if (item.sourceApp === source && item.externalId) classByExternalId.set(item.externalId, item);
+    if (item.sourceApp === source && item.externalId) {
+      if(classByExternalId.has(item.externalId)) throw Error("Deux classes locales pour une identité EPS.");
+      classByExternalId.set(item.externalId, item);
+    }
   }
   for (const item of payload.classes) {
     const existing = classByExternalId.get(item.classId);
-    if (item.active === false) {
+    if (item.active === false || item.deletedAt) {
       if (existing) existing.active = false;
       continue;
     }
@@ -278,40 +130,55 @@ export function mergeStudentClassRoster(store: TournamentStore, payload: Student
       existing.active = true;
       continue;
     }
-    const created: SchoolClass = { id: `interop-${source}-${item.classId}`, externalId: item.classId, sourceApp: source, name: item.name, createdAt: new Date().toISOString(), students: [], active: true };
+    const id=tupleId("class",source,item.classId);
+    if(classes.some(c=>c.id===id)) throw Error("Identité de classe locale déjà occupée.");
+    const created: SchoolClass = { id, externalId: item.classId, sourceApp: source, name: item.name, createdAt, students: [], active: true };
     classes.push(created);
     classByExternalId.set(item.classId, created);
   }
-  const classByStudent = new Map<string, SchoolClass>();
-  for (const schoolClass of classes) for (const student of schoolClass.students) if (student.sourceApp === source && student.externalId) classByStudent.set(student.externalId, schoolClass);
+  const identityRows = new Map<string,Array<{schoolClass:SchoolClass;student:Student}>>();
+  for (const schoolClass of classes) for (const student of schoolClass.students)
+    if (student.sourceApp === source && student.externalId) {
+      const rows=identityRows.get(student.externalId)??[];
+      rows.push({schoolClass,student});
+      identityRows.set(student.externalId,rows);
+    }
   for (const item of payload.students) {
     const targetClass = item.classId ? classByExternalId.get(item.classId) : undefined;
-    if (!targetClass) continue;
-    const previousClass = classByStudent.get(item.studentId);
-    const existing = [...classes].flatMap((schoolClass) => schoolClass.students).find((student) => student.sourceApp === source && student.externalId === item.studentId);
-    if (item.active === false) {
-      if (existing) existing.active = false;
+    const rows=identityRows.get(item.studentId)??[];
+    if (new Set(rows.map(r=>r.student.id)).size>1 ||
+        rows.filter(r=>r.student.active!==false && r.schoolClass.active!==false).length>1)
+      throw Error("Fiches locales ambiguës pour un élève EPS.");
+    if (item.active === false || item.deletedAt) {
+      if(item.classId && !targetClass) continue; // never deactivate another class
+      for(const row of rows) if(!item.classId || row.schoolClass.id===targetClass?.id) row.student.active=false;
       continue;
     }
+    if(!targetClass || targetClass.active===false) continue;
     const name = `${item.firstName} ${item.lastName}`.trim();
-    if (existing) {
-      existing.name = name;
-      existing.active = true;
-      if (item.status) existing.status = item.status;
-      if (previousClass && previousClass.id !== targetClass.id) previousClass.students = previousClass.students.filter((student) => student.id !== existing.id);
-      if (!targetClass.students.some((student) => student.id === existing.id)) targetClass.students.push(existing);
+    const local=rows.find(r=>r.schoolClass.id===targetClass.id);
+    // Keep old class membership, score and match references. A new class gets
+    // a separate membership object sharing the proven student's stable ID.
+    for(const row of rows) if(row.schoolClass.id!==targetClass.id) row.student.active=false;
+    if(local) {
+      local.student.name=name;local.student.active=true;
+      if(item.status)local.student.status=item.status;
       continue;
     }
-    targetClass.students.push({ id: `interop-${source}-${item.studentId}`, externalId: item.studentId, sourceApp: source, name, level: 3, status: item.status ?? "present", points: 0, matches: 0, wins: 0, losses: 0, refereed: 0, active: true });
-    classByStudent.set(item.studentId, targetClass);
+    const id=rows[0]?.student.id??tupleId("student",source,item.studentId);
+    if(classes.some(c=>c.students.some(s=>s.id===id && (s.sourceApp!==source||s.externalId!==item.studentId))))
+      throw Error("Identité élève locale déjà occupée.");
+    const student:Student={ id, externalId:item.studentId, sourceApp:source, name, level:3,
+      status:item.status??"present",points:0,matches:0,wins:0,losses:0,refereed:0,active:true };
+    targetClass.students.push(student);
   }
   return { ...store, classes };
 }
 
 export function mergeIncomingAttendance(store: TournamentStore, payload: AttendancePayload, sourceApp: string): TournamentStore {
-  const student = store.classes
-    .flatMap((schoolClass) => schoolClass.students)
-    .find((candidate) => candidate.sourceApp === sourceApp && candidate.externalId === payload.studentId);
+  const targetClass = store.classes.find(c=>c.sourceApp===sourceApp && c.externalId===payload.classId && c.active!==false);
+  const student = targetClass?.students.find(candidate=>candidate.sourceApp===sourceApp &&
+    candidate.externalId===payload.studentId && candidate.active!==false);
   const incomingStatus = String(payload.status);
   const status = incomingStatus === "present"
     ? "present"
@@ -324,7 +191,7 @@ export function mergeIncomingAttendance(store: TournamentStore, payload: Attenda
     const inbox = readJson<Array<{ sourceApp: string; payload: AttendancePayload }>>(ATTENDANCE_INBOX_KEY, []);
     if (!inbox.some((entry) => entry.sourceApp === sourceApp && entry.payload.sessionId === payload.sessionId && entry.payload.studentId === payload.studentId && entry.payload.revision === payload.revision)) {
       inbox.push({ sourceApp, payload });
-      writeJson(ATTENDANCE_INBOX_KEY, inbox.slice(-250));
+      writeJson(ATTENDANCE_INBOX_KEY, inbox);
     }
     return store;
   }
@@ -332,31 +199,76 @@ export function mergeIncomingAttendance(store: TournamentStore, payload: Attenda
     ...store,
     classes: store.classes.map((schoolClass) => ({
       ...schoolClass,
-      students: schoolClass.students.map((candidate) => candidate.id === student.id ? { ...candidate, status } : candidate),
+      students: schoolClass.students.map((candidate) => schoolClass.id === targetClass?.id && candidate.id === student.id ? { ...candidate, status } : candidate),
     })),
   };
 }
 
-export function startIndividualRosterRelay(
-  onRoster: (payload: StudentClassRosterPayload, sourceApp: string) => void,
-  onAttendance?: (payload: AttendancePayload, sourceApp: string) => void,
-): () => void {
-  let cancelled = false;
-  const pull = async () => {
-    try {
-      await register();
-      const cursor = rosterCursor();
-      const result = await relayJson(`/events?appId=${encodeURIComponent(APP_ID)}&after=${cursor}`);
-      for (const record of result.records ?? []) {
-        const envelope = record.envelope;
-        if (envelope?.resource === "student-class-roster" && envelope.sourceApp !== APP_ID) onRoster(envelope.payload as StudentClassRosterPayload, envelope.sourceApp);
-        if (envelope?.resource === "attendance" && envelope.sourceApp !== APP_ID) onAttendance?.(envelope.payload as AttendancePayload, envelope.sourceApp);
-        storage()?.setItem(ROSTER_CURSOR_KEY, String(record.sequence));
+export function withdrawnTennisMeetings(store:TournamentStore){return store.tournaments.filter(t=>t.poolFile?.log.at(-1)?.payload.status==='deleted'||t.manualATP?.at(-1)?.payload.status==='deleted').map(t=>({id:t.id,name:t.name}));}
+export function collectIndividualStore(store: TournamentStore, held:readonly string[]=[]): unknown[] {
+  const events:unknown[] = [];
+  const withdrawn=withdrawnTennisMeetings(store).map(t=>t.id);
+  if(new Set(held).size!==held.length||withdrawn.length!==held.length||withdrawn.some(id=>!held.includes(id)))throw Error('Partage Tennis retiré : confirmer le périmètre des autres rencontres, ou rapprocher l’historique PP.');
+  const skip=new Set(held);
+  for(const t of store.tournaments)if(!skip.has(t.id)){ for(const m of t.matches)assertTiMatchShape(m,t.id); for(const c of t.deletedMatches??[])assertTiMatchShape(c.match,t.id); }
+  if (store.classes.length) events.push(studentClassRosterEnvelope(store));
+  for (const tournament of store.tournaments) {
+    if(skip.has(tournament.id))continue;
+    const payload = tournamentPayload(store, tournament);
+    if (!payload) continue;
+    events.push(createIndividualTournamentEnvelope({
+      eventId: tournament.id,
+      entityId: tournament.id,
+      payload: payload as never,
+    }));
+
+    const schoolClass = store.classes.find((item) => item.id === tournament.classId);
+    if (!schoolClass) continue;
+    for (const match of tournament.matches) {
+      if (!isValidMatchResult(match)) continue;
+      for (const [studentId, score] of [[match.playerAId, match.scoreA], [match.playerBId, match.scoreB]] as const) {
+        const student = schoolClass.students.find((item) => item.id === studentId);
+        if (!student || !Number.isFinite(score)) continue;
+        events.push(createIndividualResultEnvelope({
+          eventId: tournament.id,
+          entityId: `${match.id}:${student.id}`,
+          payload: {
+            resultId: `${match.id}:${student.id}`,
+            eventId: tournament.id,
+            studentId: student.id,
+            studentName: student.name,
+            classId: schoolClass.id,
+            score,
+            matchId: match.id,
+            playedAt: match.playedAt,
+            sessionDate:tournament.createdAt, title:tournament.name,activityId:tournament.sport??"sport-individuel",
+            opponentStudentId: student.id === match.playerAId ? match.playerBId : match.playerAId,
+          },
+        }));
       }
-      if (typeof result.nextCursor === "number" && result.nextCursor > cursor) storage()?.setItem(ROSTER_CURSOR_KEY, String(result.nextCursor));
-    } catch { /* The relay is optional and retried on the next cycle. */ }
-  };
-  void pull();
-  const timer = window.setInterval(() => void pull(), 5000);
-  return () => window.clearInterval(timer);
+    }
+    for(const cancelled of tournament.deletedMatches??[]){const match=cancelled.match;for(const studentId of [match.playerAId,match.playerBId]){
+      const student=schoolClass.students.find(s=>s.id===studentId);if(!student)throw Error("Identité historique du match annulé absente.");
+      const entityId=`${match.id}:${studentId}`;
+      events.push({...createIndividualResultEnvelope({entityId,payload:{resultId:entityId,eventId:tournament.id,studentId,studentName:student.name,classId:schoolClass.id,score:studentId===match.playerAId?match.scoreA:match.scoreB,matchId:match.id,playedAt:match.playedAt,opponentStudentId:studentId===match.playerAId?match.playerBId:match.playerAId}}),action:"delete",payload:{resultId:entityId,eventId:tournament.id,studentId,classId:schoolClass.id,matchId:match.id,deletedAt:cancelled.deletedAt,deletionReason:"cancelled-match"}});
+    }}
+    for (const attendance of tournament.sessionAttendance??[]) {
+      const student=schoolClass.students.find(s=>s.id===attendance.studentId);
+      if(!student)throw Error("Identité d’appel absente de la classe historique.");
+      events.push(createAttendanceEnvelope({
+        eventId: `${tournament.id}:attendance:${student.id}`,
+        entityId: `attendance:${tournament.id}:${schoolClass.id}:${student.id}`,
+        revision: 1,
+        payload: {
+          studentId: student.id,
+          classId: schoolClass.id,
+          sessionId: tournament.id,
+          status: attendance.status,
+          changedAt: attendance.changedAt,
+          sessionDate:tournament.createdAt,title:tournament.name,activityId:tournament.sport??"sport-individuel",studentName:student.name,
+        },
+      }));
+    }
+  }
+  return events;
 }

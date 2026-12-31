@@ -1,0 +1,25 @@
+{
+  "files": [
+    {
+      "name": "journal-durable-lab.mjs",
+      "sha256": "9651b41b3b578929f1679b64609cc5fe144ad20af484dc4eb8d1ce0fdbb4693c"
+    },
+    {
+      "name": "journal-durable-lab.d.mts",
+      "sha256": "03daa1eb2b47afdcdaddbf56ac0cb971bea78f16efa8441fb84525b407537674"
+    },
+    {
+      "name": "meeting-package.mjs",
+      "sha256": "daae4de1e5c7b1eedb4799cbdeeb16bb9af1370046b25ccc04bc72203e3d568d"
+    },
+    {
+      "name": "package-panel.mjs",
+      "sha256": "31571ec72d0485bcddd60c782b7e2a543bbf8017f7837284c3ca49a043b4ca88"
+    },
+    {
+      "name": "transport-v2.mjs",
+      "sha256": "e226ddfc2329bf21ef7dc8a21b69c062b954fb63d7a3bf32049d30dc6a27fe4d"
+    }
+  ],
+  "purpose": "Synthetic laboratory only; journal committed is not business applied"
+}

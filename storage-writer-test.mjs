@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {createLocalStoreWriter} from './src/storage-writer.mjs';
+let bytes=null,commits=0,mode='ok';
+const port={read:()=>bytes,commit:async(expected,raw,o)=>{await new Promise(r=>setTimeout(r,5));if(expected!==bytes||o.guard&&!o.guard()||mode==='reject')return false;if(mode!=='fake')bytes=raw;commits++;return true}};
+const a=createLocalStoreWriter(null,port),b=createLocalStoreWriter(null,port);
+await Promise.all([a.write('one'),a.write('two')]);assert.equal(bytes,'two');
+await assert.rejects(b.write('wrong'),/modifié/);assert.equal(b.isBlocked(),true);assert.equal(bytes,'two');
+await assert.rejects(a.write('bad',{guard:()=>false}),/périmé/);assert.equal(a.isBlocked(),false);
+bytes='other-tab';await assert.rejects(a.write('later'),/modifié/);assert.equal(bytes,'other-tab');assert.equal(a.isBlocked(),true);
+const c=createLocalStoreWriter('other-tab',port);mode='fake';await assert.rejects(c.write('fake'),/modifié/);assert.equal(bytes,'other-tab');
+console.log('PASS TI queue: in-order writes, stale tab refused, cancel, external mutation, forged success refused.');

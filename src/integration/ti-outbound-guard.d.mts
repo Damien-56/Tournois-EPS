@@ -1,0 +1,1 @@
+export function validTiPayload(resource:string,p:unknown):boolean; export function validTiOperationFields(e:unknown):boolean; export function assertTiMatchShape(value:unknown,eventId:string):void;

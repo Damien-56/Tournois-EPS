@@ -1,3 +1,4 @@
+import { validateScopedPpRoster } from "./scoped-pp-roster-guard.mjs";
 import { uid } from "../domain/ids";
 import type { SchoolClass, Student } from "../domain/types";
 
@@ -299,7 +300,10 @@ export function parseInteropEnvelope(value: unknown): EpsInteropEnvelope | null 
     try { requireAttendancePayload(value.payload); } catch { return null; }
   }
   if (value.resource === "student-class-roster") {
-    try { requireStudentClassRosterPayload(value.payload); } catch { return null; }
+    try {
+      requireStudentClassRosterPayload(value.payload);
+      if (rawSourceApp === "tableau-de-bord-eps") validateScopedPpRoster(value,CANONICAL_APPLICATION_ID);
+    } catch { return null; }
   }
   const source: EpsInteropSource = { app: canonicalizeApplicationId(rawSourceApp), version: nonEmptyString(legacySource?.version) ? legacySource.version : "legacy" };
   const target: EpsInteropTarget = { app: canonicalizeApplicationId(nonEmptyString(rawTargetApp) ? rawTargetApp : DEFAULT_TARGET_APPLICATION_ID) };

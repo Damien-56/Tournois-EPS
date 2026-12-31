@@ -1,0 +1,25 @@
+{
+  "sources": [
+    {
+      "name": "transports.ts",
+      "sha256": "ce4aee11959235160c475b0bed38ada706cd9b32e0ff8c0dd8e3dfa3d0c80bb8"
+    },
+    {
+      "name": "table-tennis.ts",
+      "sha256": "626cc75891b14ef17184b0548990dc68f8e40312fb844e567423a60543175339"
+    },
+    {
+      "name": "types.ts",
+      "sha256": "893f9877aa9d7a551f357ba1e94bbfdde5ae69fd4828af67a7019eeb501320f2"
+    },
+    {
+      "name": "validate.ts",
+      "sha256": "b9d77eba0ce1c3ee428ac69d5b10c33c770aad0823b8f8bb129ebcfc01dcf4af"
+    }
+  ],
+  "bundle": {
+    "name": "paquet-eps-v1.mjs",
+    "sha256": "96f2f86641ad6776386b97dcd8d12793d1f72bfb0998618b19a95b60a5820a25"
+  },
+  "purpose": "reference browser generated from central code; no data or credentials"
+}
